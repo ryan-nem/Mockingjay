@@ -1,0 +1,64 @@
+rules_version = '2';
+
+// Mockingjay Firestore security rules.
+// Paste into Firebase console → Firestore Database → Rules → Publish.
+// Players sign in with a token from the league's Apps Script, so
+// request.auth.uid is the player's league name. Apps Script itself uses the
+// service account, which these rules don't restrict.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+
+    // Chat messages
+    match /messages/{id} {
+      allow read: if signedIn();
+
+      // Post only as yourself, plain text up to 500 characters, server time.
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['uid', 'kind', 'text', 'createdAt', 'reactions'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.kind == 'user'
+        && request.resource.data.text is string
+        && request.resource.data.text.size() > 0
+        && request.resource.data.text.size() <= 500
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.reactions == {};
+
+      // Anyone may react, but only change their own reaction.
+      allow update: if signedIn()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions'])
+        && request.resource.data.reactions.diff(resource.data.reactions).affectedKeys().hasOnly([request.auth.uid])
+        && (!(request.auth.uid in request.resource.data.reactions)
+            || (request.resource.data.reactions[request.auth.uid] is string
+                && request.resource.data.reactions[request.auth.uid].size() <= 8));
+
+      // Delete only your own messages (automatic posts can't be deleted from the app).
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+    }
+
+    // Per-player chat state (last message read), for the unread badge.
+    match /members/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['lastRead', 'updatedAt']);
+    }
+
+    // Each phone's notification address. Phones can save or remove their own;
+    // only Apps Script reads them.
+    match /pushTokens/{id} {
+      allow read: if false;
+      allow create, update: if signedIn()
+        && request.resource.data.keys().hasOnly(['uid', 'token', 'platform', 'updatedAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.token is string
+        && request.resource.data.token.size() < 600;
+      allow delete: if signedIn() && resource.data.uid == request.auth.uid;
+    }
+
+    // Everything else is closed.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

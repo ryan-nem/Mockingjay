@@ -1,4 +1,4 @@
-/* Mockingjay app — Round 1
+/* Mockingjay app — Rounds 1, 2A and 2B (chat + notifications)
  * Talks to the league's Apps Script (config.js → API_URL) with the player's
  * private link token. Shows the last data instantly from this device, then
  * refreshes in the background. Saves show right away and undo themselves if
@@ -7,7 +7,8 @@
   'use strict';
 
   var API_URL = (window.MJ_CONFIG || {}).API_URL;
-  var LS = { token: 'mj_token', cache: 'mj_cache_v1', install: 'mj_install_dismissed', tab: 'mj_tab', opp: 'mj_compare', profiles: 'mj_profiles_v1' };
+  var LS = { token: 'mj_token', cache: 'mj_cache_v1', install: 'mj_install_dismissed', tab: 'mj_tab', opp: 'mj_compare', profiles: 'mj_profiles_v1',
+    chatRead: 'mj_chat_read', pushAsk: 'mj_push_ask', pushTok: 'mj_push_tok' };
   var BT_LABEL = { ML: 'Moneyline', Spread: 'Spread', OU: 'Total' };
   var BT_SHORT = { ML: 'ML', Spread: 'SPR', OU: 'O/U' };
   var PLAYER_COLORS = ['#3DDC97', '#F5B451', '#7AA7FF', '#F07AB4', '#B79CFF', '#5ED3E6', '#FF8A65', '#C5E063'];
@@ -90,6 +91,27 @@
     return el;
   }
 
+  // ---------- times, shown in the phone's own time zone ----------
+  // The server sends every kickoff as a UTC timestamp (tsMs). League rules
+  // (locks, weeks, grading) stay on the server's Mountain time.
+  var ZONES = { EST: 'ET', EDT: 'ET', CST: 'CT', CDT: 'CT', MST: 'MT', MDT: 'MT', PST: 'PT', PDT: 'PT', AKST: 'AKT', AKDT: 'AKT', HST: 'HT' };
+  function zoneAbbr(d) {
+    try {
+      var z = (new Intl.DateTimeFormat('en-US', { timeZoneName: 'short' }).formatToParts(d).filter(function (p) { return p.type === 'timeZoneName'; })[0] || {}).value || '';
+      return ZONES[z] || z;
+    } catch (e) { return ''; }
+  }
+  function hasTs(ms) { return typeof ms === 'number' && isFinite(ms) && ms > 0; }
+  function fmtClock(ms) { return new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }); }
+  function fmtTime(ms) { var z = zoneAbbr(new Date(ms)); return fmtClock(ms) + (z ? ' ' + z : ''); }
+  function fmtDay(ms) { return new Date(ms).toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' }); }
+  function fmtWhen(ms) { return new Date(ms).toLocaleDateString('en-US', { weekday: 'short' }) + ' ' + fmtTime(ms); }
+  function fmtStamp(ms) { return new Date(ms).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) + ', ' + fmtTime(ms); }
+  function gDay(g) { return hasTs(g.tsMs) ? fmtDay(g.tsMs) : g.dayLabel; }
+  function gTime(g) { return hasTs(g.tsMs) ? fmtTime(g.tsMs) : g.timeLabel; }
+  function bWhen(x) { return hasTs(x.tsMs) ? fmtWhen(x.tsMs) : x.when; }
+  function deviceTz() { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { return ''; } }
+
   // ---------- platform ----------
   var ua = navigator.userAgent || '';
   var isIOS = /iphone|ipad|ipod/i.test(ua) || (/Macintosh/.test(ua) && 'ontouchend' in document);
@@ -117,6 +139,7 @@
   // ---------- API ----------
   function api(action, payload) {
     var body = Object.assign({ action: action, token: state.token }, payload || {});
+    if (action === 'bootstrap') body.tz = deviceTz(); // saved for emails and notifications
     return fetch(API_URL, { method: 'POST', body: JSON.stringify(body), redirect: 'follow' })
       .then(function (r) { if (!r.ok) throw new Error('The league server didn\'t answer (' + r.status + '). Try again.'); return r.json(); })
       .then(function (j) { if (!j.ok) throw new Error(j.error || 'Something went wrong.'); return j.data; });
@@ -166,10 +189,14 @@
 
   function render() {
     renderChrome();
-    var v = $('view'); v.textContent = '';
+    var v = $('view');
+    document.body.classList.toggle('chat-on', state.tab === 'chat' && !!state.data);
+    if (state.tab === 'chat' && v.dataset.view === 'chat' && refreshChatView()) return;
+    v.textContent = ''; v.dataset.view = state.tab;
     if (!state.data) { for (var i = 0; i < 4; i++) v.appendChild(h('div', { class: 'skel' })); return; }
     var fn = { picks: renderPicks, week: renderWeek, chat: renderChat, standings: renderStandings, stats: renderStats }[state.tab] || renderPicks;
     add(v, fn());
+    placeComposer();
   }
 
   function renderError(msg) {
@@ -233,7 +260,8 @@
       h('span', { class: 'small muted', text: movedOpen + (movedOpen === 1 ? ' of your bets has' : ' of your bets have') + ' a new line. Your locked line still counts; tap the game to update.' })));
     var lastDay = null;
     b.games.forEach(function (g) {
-      if (g.dayLabel !== lastDay) { out.push(h('div', { class: 'day', text: g.dayLabel })); lastDay = g.dayLabel; }
+      var day = gDay(g);
+      if (day !== lastDay) { out.push(h('div', { class: 'day', text: day })); lastDay = day; }
       out.push(gameCard(g));
     });
     return out;
@@ -278,7 +306,7 @@
         h('span', { class: 'my-amt num' }, h('span', { text: money(bet.wager, { cents: true }) }), rt ? h('span', { class: 'my-res ' + rt.cls, text: rt.text }) : null)));
     });
     return h('button', { class: 'game' + (g.anyBet ? ' mine' : '') + (g.started ? ' locked' : ''), type: 'button', onclick: function () { openGame(g.id); } },
-      h('div', { class: 'game-top' }, h('span', { class: 'game-time', text: g.timeLabel || g.dayLabel }), h('span', { style: 'display:flex;gap:6px' }, badges)),
+      h('div', { class: 'game-top' }, h('span', { class: 'game-time', text: gTime(g) || gDay(g) }), h('span', { style: 'display:flex;gap:6px' }, badges)),
       h('div', { class: 'teams' },
         h('span', { class: 'hd', style: 'text-align:left' }, ''), h('span', { class: 'hd', text: 'Spread' }), h('span', { class: 'hd', text: 'ML' }), h('span', { class: 'hd', text: 'Total' }),
         cells('Away', g.away), cells('Home', g.home)),
@@ -294,7 +322,7 @@
     var panel = h('div', { class: 'sheet-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': g.away + ' at ' + g.home });
     panel.appendChild(h('div', { class: 'grab' }));
     panel.appendChild(h('div', { class: 'sheet-head' },
-      h('div', null, h('h2', { text: g.away + ' @ ' + g.home }), h('div', { class: 'muted small', text: g.dayLabel + (g.timeLabel ? ' · ' + g.timeLabel : '') + (g.started ? ' · locked at kickoff' : '') })),
+      h('div', null, h('h2', { text: g.away + ' @ ' + g.home }), h('div', { class: 'muted small', text: gDay(g) + (gTime(g) ? ' · ' + gTime(g) : '') + (g.started ? ' · locked at kickoff' : '') })),
       h('button', { class: 'close', type: 'button', 'aria-label': 'Close', onclick: closeSheet }, '×')));
     ['ML', 'Spread', 'OU'].forEach(function (bt) { panel.appendChild(marketBlock(g, bt)); });
     s.appendChild(panel);
@@ -432,7 +460,7 @@
       var card = h('div', { class: 'card', style: 'margin-top:10px' });
       mine.forEach(function (b) {
         card.appendChild(h('div', { class: 'wk-row' },
-          h('div', { class: 'wk-main' }, h('div', { class: 'wk-pick', text: b.pickText }), h('div', { class: 'wk-sub', text: BT_LABEL[b.betType] + ' · ' + b.matchup + ' · ' + b.when })),
+          h('div', { class: 'wk-main' }, h('div', { class: 'wk-pick', text: b.pickText }), h('div', { class: 'wk-sub', text: BT_LABEL[b.betType] + ' · ' + b.matchup + ' · ' + bWhen(b) })),
           h('div', { class: 'wk-amt' }, h('div', { class: 'num', text: money(b.wager, { cents: true }) }),
             b.toWin && (b.status === 'locked' || b.status === 'live') ? h('div', { class: 'wk-sub', text: 'to win ' + money(b.toWin, { cents: true }) }) : null,
             h('div', { style: 'margin-top:4px' }, statusPill(b.status, b.net)))));
@@ -445,7 +473,7 @@
       var others = g.picks;
       if (!g.started && !g.hiddenCount) return;
       var card = h('div', { class: 'card', style: 'margin-bottom:10px' },
-        h('div', { class: 'game-top' }, h('b', { text: g.matchup }), h('span', { class: 'game-time', text: g.when })));
+        h('div', { class: 'game-top' }, h('b', { text: g.matchup }), h('span', { class: 'game-time', text: bWhen(g) })));
       if (!g.started) {
         card.appendChild(h('div', { class: 'muted small', text: '🔒 ' + g.hiddenCount + (g.hiddenCount === 1 ? ' player has' : ' players have') + ' a pick here — revealed at kickoff' }));
       } else if (!others.length) {
@@ -463,12 +491,383 @@
     return out;
   }
 
-  // ---------- Chat (Round 2) ----------
+  // ---------- Chat (Round 2B: Firebase) ----------
+  // Messages live in Firestore. The league's Apps Script vouches for the
+  // player (a short-lived sign-in token), and Firestore's security rules
+  // decide what each player may read and write. Message text is always
+  // inserted as text, never HTML.
+  var FB = (window.MJ_CONFIG || {}).FIREBASE || null;
+  var FB_SDK = 'https://www.gstatic.com/firebasejs/10.14.1/';
+  var REACTIONS = ['🔥', '😂', '👏', '💀', '😬', '🐐'];
+  var chat = { status: 'off', msgs: [], unread: 0, lastRead: 0, uid: null, err: '', draft: '' };
+  var fbPromise = null, msgPromise = null, readTimer = null;
+
+  function loadScript(src) {
+    return new Promise(function (resolve, reject) {
+      var s = document.createElement('script');
+      s.src = src; s.onload = resolve;
+      s.onerror = function () { s.remove(); reject(new Error('Couldn\'t load chat. Check your connection and try again.')); };
+      document.head.appendChild(s);
+    });
+  }
+
+  /** Loads Firebase and signs in as this player. Resolves with the Firebase user. */
+  function fbInit() {
+    if (fbPromise) return fbPromise;
+    fbPromise = loadScript(FB_SDK + 'firebase-app-compat.js')
+      .then(function () { return Promise.all([loadScript(FB_SDK + 'firebase-auth-compat.js'), loadScript(FB_SDK + 'firebase-firestore-compat.js')]); })
+      .then(function () {
+        if (!firebase.apps.length) firebase.initializeApp(FB.config);
+        var auth = firebase.auth(), me = state.data.player;
+        return new Promise(function (resolve) { var off = auth.onAuthStateChanged(function (u) { off(); resolve(u); }); })
+          .then(function (u) {
+            if (u && u.uid === me) return u;
+            return api('firebase.token').then(function (t) { return auth.signInWithCustomToken(t.token); }).then(function (c) { return c.user; });
+          });
+      });
+    fbPromise.catch(function () { fbPromise = null; });
+    return fbPromise;
+  }
+
+  function startChat() {
+    if (!FB || !state.data || !state.data.chat || !state.data.chat.enabled) { chat.status = 'off'; return; }
+    if (chat.status === 'loading' || chat.status === 'ready') return;
+    chat.status = 'loading';
+    chat.lastRead = Number(lsGet(LS.chatRead) || 0);
+    fbInit().then(function (user) {
+      chat.uid = user.uid;
+      var db = firebase.firestore();
+      db.collection('members').doc(user.uid).get().then(function (doc) {
+        var t = doc.exists && doc.data().lastRead;
+        if (t && t.toMillis() > chat.lastRead) { chat.lastRead = t.toMillis(); lsSet(LS.chatRead, String(chat.lastRead)); updateUnread(); }
+      }).catch(function () { /* the badge falls back to this phone's own record */ });
+      db.collection('messages').orderBy('createdAt', 'desc').limit(150).onSnapshot({ includeMetadataChanges: true }, function (snap) {
+        chat.msgs = snap.docs.map(function (doc) {
+          var m = doc.data({ serverTimestamps: 'estimate' });
+          return { id: doc.id, uid: String(m.uid || ''), kind: m.kind === 'system' ? 'system' : 'user', text: String(m.text || ''),
+            at: m.createdAt && m.createdAt.toMillis ? m.createdAt.toMillis() : Date.now(), reactions: m.reactions || {}, pending: doc.metadata.hasPendingWrites };
+        }).reverse();
+        chat.status = 'ready';
+        updateUnread();
+        if (state.tab === 'chat') render();
+      }, function (err) {
+        chat.status = 'error';
+        chat.err = err && err.code === 'permission-denied' ? 'Chat access was refused. Close and reopen the app.' : 'Chat lost its connection. Pull to refresh or reopen the app.';
+        if (state.tab === 'chat') render();
+      });
+      if (pushState() === 'granted') registerPush().catch(function () { /* try again next launch */ });
+    }).catch(function (e) {
+      chat.status = 'error'; chat.err = e.message;
+      if (state.tab === 'chat') render();
+    });
+  }
+
+  function updateUnread() {
+    if (state.tab === 'chat' && document.visibilityState === 'visible') markRead();
+    var n = chat.msgs.filter(function (m) { return m.uid !== chat.uid && m.at > chat.lastRead; }).length;
+    chat.unread = n;
+    var ti = document.querySelector('.tabbar [data-tab="chat"] .ti');
+    if (ti) {
+      var b = ti.querySelector('.badge');
+      if (n && !b) { b = h('span', { class: 'badge' }); ti.appendChild(b); }
+      if (b) { if (n) b.textContent = n > 9 ? '9+' : String(n); else b.remove(); }
+      var btn = ti.parentNode; btn.setAttribute('aria-label', n ? 'Chat, ' + n + ' unread' : 'Chat');
+    }
+    try { if (n && navigator.setAppBadge) navigator.setAppBadge(n); else if (navigator.clearAppBadge) navigator.clearAppBadge(); } catch (e) { /* not supported */ }
+  }
+
+  function markRead() {
+    var newest = chat.msgs.length ? chat.msgs[chat.msgs.length - 1].at : 0;
+    if (!newest || newest <= chat.lastRead) return;
+    chat.lastRead = newest;
+    lsSet(LS.chatRead, String(newest));
+    clearTimeout(readTimer);
+    readTimer = setTimeout(function () {
+      if (!chat.uid) return;
+      firebase.firestore().collection('members').doc(chat.uid).set({
+        lastRead: firebase.firestore.Timestamp.fromMillis(chat.lastRead), updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+      }, { merge: true }).catch(function () { /* next read will retry */ });
+    }, 1500);
+  }
+
+  function sendMsg(text) {
+    text = String(text || '').trim();
+    if (!text || chat.status !== 'ready') return false;
+    if (text.length > 500) { toast('Keep it under 500 characters.', true); return false; }
+    var ref = firebase.firestore().collection('messages').doc();
+    ref.set({ uid: chat.uid, kind: 'user', text: text, createdAt: firebase.firestore.FieldValue.serverTimestamp(), reactions: {} })
+      .then(function () { api('chat.notify', { id: ref.id }).catch(function () { /* the message is sent; only the buzz failed */ }); })
+      .catch(function (e) {
+        toast(e && e.code === 'permission-denied' ? 'Message refused. Reopen the app and try again.' : 'Message didn\'t send. Check your connection.', true);
+        var ta = document.querySelector('.composer textarea');
+        if (ta && !ta.value) { ta.value = text; chat.draft = text; }
+      });
+    return true;
+  }
+
+  function toggleReaction(m, emoji) {
+    if (chat.status !== 'ready') return;
+    var path = new firebase.firestore.FieldPath('reactions', chat.uid);
+    var mine = m.reactions[chat.uid] === emoji;
+    firebase.firestore().collection('messages').doc(m.id)
+      .update(path, mine ? firebase.firestore.FieldValue.delete() : emoji)
+      .catch(function () { toast('Couldn\'t add that reaction. Try again.', true); });
+  }
+
+  function openMessageMenu(m) {
+    var panel = sheetPanel(m.kind === 'system' ? 'React' : (m.uid === chat.uid ? 'Your message' : m.uid), null);
+    var row = h('div', { class: 'react-pick' });
+    REACTIONS.forEach(function (em) {
+      row.appendChild(h('button', { type: 'button', class: 'emoji' + (m.reactions[chat.uid] === em ? ' on' : ''), 'aria-label': 'React ' + em,
+        onclick: function () { closeSheet(); toggleReaction(m, em); } }, em));
+    });
+    panel.appendChild(row);
+    if (m.kind === 'user' && m.uid === chat.uid) {
+      panel.appendChild(h('button', { class: 'btn danger', type: 'button', style: 'width:100%;margin-top:14px', onclick: function () {
+        closeSheet();
+        firebase.firestore().collection('messages').doc(m.id).delete().catch(function () { toast('Couldn\'t delete it. Try again.', true); });
+      } }, 'Delete message'));
+    }
+  }
+
+  function reactRow(m) {
+    var counts = {};
+    Object.keys(m.reactions || {}).forEach(function (u) { var e = m.reactions[u]; if (e) (counts[e] = counts[e] || []).push(u); });
+    var keys = Object.keys(counts);
+    if (!keys.length) return null;
+    return h('div', { class: 'reacts' }, keys.map(function (e) {
+      var mine = counts[e].indexOf(chat.uid) !== -1;
+      return h('button', { type: 'button', class: 'react' + (mine ? ' on' : ''), 'aria-label': e + ' from ' + counts[e].join(', '), title: counts[e].join(', '),
+        onclick: function () { toggleReaction(m, e); } }, e + ' ' + counts[e].length);
+    }));
+  }
+
+  function chatDayLabel(ms) {
+    var d = new Date(ms), t = new Date();
+    var day = function (x) { return new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime(); };
+    var diff = Math.round((day(t) - day(d)) / 864e5);
+    if (diff === 0) return 'Today';
+    if (diff === 1) return 'Yesterday';
+    return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+  }
+
+  function messageEl(m, prev) {
+    if (m.kind === 'system') {
+      return h('div', { class: 'sys' },
+        h('button', { type: 'button', class: 'sys-card', onclick: function () { openMessageMenu(m); } },
+          h('span', { class: 'sys-from', text: 'Mockingjay · ' + fmtClock(m.at) }), h('span', { class: 'sys-text', text: m.text })),
+        reactRow(m));
+    }
+    var mine = m.uid === chat.uid;
+    var grouped = prev && prev.kind === 'user' && prev.uid === m.uid && m.at - prev.at < 5 * 60 * 1000 && chatDayLabel(prev.at) === chatDayLabel(m.at);
+    return h('div', { class: 'msg' + (mine ? ' mine' : '') + (grouped ? ' grouped' : '') + (m.pending ? ' pending' : '') },
+      mine ? null : (grouped ? h('span', { class: 'av-gap' }) : avatar(m.uid, 30)),
+      h('div', { class: 'msg-body' },
+        grouped ? null : h('div', { class: 'msg-meta', text: (mine ? '' : m.uid + ' · ') + fmtClock(m.at) }),
+        h('button', { type: 'button', class: 'msg-bubble', onclick: function () { openMessageMenu(m); }, text: m.text }),
+        reactRow(m)));
+  }
+
+  function nearBottom() { return window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 160; }
+  function scrollToEnd() { window.scrollTo(0, document.documentElement.scrollHeight); }
+
+  function drawChatList(list, stick) {
+    list.textContent = '';
+    if (!chat.msgs.length) {
+      list.appendChild(h('div', { class: 'empty', style: 'padding:30px 10px' }, h('h2', { text: 'Quiet in here' }), h('p', { text: 'Start the smack talk. Picks revealed at kickoff and graded bets post here automatically.' })));
+      return;
+    }
+    var lastDay = null, prev = null;
+    chat.msgs.forEach(function (m) {
+      var dl = chatDayLabel(m.at);
+      if (dl !== lastDay) { list.appendChild(h('div', { class: 'chat-day', text: dl })); lastDay = dl; prev = null; }
+      list.appendChild(messageEl(m, prev));
+      prev = m;
+    });
+    if (stick) requestAnimationFrame(scrollToEnd);
+  }
+
+  function pushBanner() {
+    if (lsGet(LS.pushAsk) === 'no') return null;
+    var ps = pushState();
+    if (ps === 'install') {
+      return h('div', { class: 'card notice push-ask' }, h('div', null,
+        h('b', { text: 'Want notifications?' }),
+        h('p', { class: 'muted small', style: 'margin:4px 0 0', text: 'Add Mockingjay to your Home Screen (Share › Add to Home Screen) and open it from there. iPhone only allows notifications for installed apps.' })),
+        h('button', { class: 'x', type: 'button', 'aria-label': 'Dismiss', onclick: function () { lsSet(LS.pushAsk, 'no'); render(); } }, '×'));
+    }
+    if (ps === 'default') {
+      var btn = h('button', { class: 'btn primary', type: 'button', style: 'margin-top:10px', onclick: function () { turnOnPush(btn); } }, 'Turn on notifications');
+      return h('div', { class: 'card notice push-ask' }, h('div', null,
+        h('b', { text: 'Get a buzz when it matters' }),
+        h('p', { class: 'muted small', style: 'margin:4px 0 0', text: 'New messages, picks revealed at kickoff, your graded bets, and a heads-up when you have wagers left.' }), btn),
+        h('button', { class: 'x', type: 'button', 'aria-label': 'Not now', onclick: function () { lsSet(LS.pushAsk, 'no'); render(); } }, '×'));
+    }
+    if (ps === 'denied') {
+      return h('div', { class: 'card notice push-ask' }, h('p', { class: 'muted small', style: 'margin:0', text: 'Notifications are off for Mockingjay. To turn them on, go to your phone\'s Settings › Notifications › Mockingjay.' }),
+        h('button', { class: 'x', type: 'button', 'aria-label': 'Dismiss', onclick: function () { lsSet(LS.pushAsk, 'no'); render(); } }, '×'));
+    }
+    return null;
+  }
+
   function renderChat() {
-    return h('div', { class: 'card soon', style: 'margin-top:10px' },
-      h('div', { class: 'bubble' }, h('span', { style: 'font-size:28px', 'aria-hidden': 'true' }, '💬')),
-      h('h2', { text: 'Smack talk is coming' }),
-      h('p', { class: 'muted', text: 'Group chat with notifications lands in the next update. Picks revealed at kickoff and nightly results will post here automatically.' }));
+    if (chat.status === 'off') {
+      return h('div', { class: 'card soon', style: 'margin-top:10px' },
+        h('div', { class: 'bubble' }, h('span', { style: 'font-size:28px', 'aria-hidden': 'true' }, '💬')),
+        h('h2', { text: 'Chat is almost ready' }),
+        h('p', { class: 'muted', text: 'Ryan is switching it on. Check back soon.' }));
+    }
+    if (chat.status === 'error') {
+      return h('div', { class: 'empty' }, h('h2', { text: 'Chat didn\'t load' }), h('p', { text: chat.err }),
+        h('button', { class: 'btn primary', type: 'button', onclick: function () { chat.status = 'off'; startChat(); render(); } }, 'Try again'));
+    }
+    var list = h('div', { class: 'chat-list', id: 'chat-list', 'aria-live': 'polite' });
+    if (chat.status === 'loading') { for (var i = 0; i < 3; i++) list.appendChild(h('div', { class: 'skel', style: 'height:56px' })); }
+    else drawChatList(list, true);
+
+    var ta = h('textarea', { rows: '1', maxlength: '500', placeholder: 'Talk your smack…', 'aria-label': 'Message', enterkeyhint: 'send' });
+    ta.value = chat.draft || '';
+    var send = h('button', { class: 'send', type: 'button', 'aria-label': 'Send', disabled: chat.status !== 'ready' || !ta.value.trim() },
+      svgSend());
+    var grow = function () { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 120) + 'px'; send.disabled = chat.status !== 'ready' || !ta.value.trim(); };
+    var doSend = function () { if (sendMsg(ta.value)) { ta.value = ''; chat.draft = ''; grow(); requestAnimationFrame(scrollToEnd); } };
+    ta.addEventListener('input', function () { chat.draft = ta.value; grow(); });
+    ta.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && !e.shiftKey && window.matchMedia && window.matchMedia('(pointer: fine)').matches) { e.preventDefault(); doSend(); }
+    });
+    ta.addEventListener('focus', function () { setTimeout(function () { placeComposer(); scrollToEnd(); }, 250); });
+    ta.addEventListener('blur', function () { setTimeout(placeComposer, 100); });
+    send.addEventListener('click', function () { doSend(); ta.focus(); });
+    setTimeout(grow, 0);
+    var composer = h('div', { class: 'composer' }, h('div', { class: 'composer-in' }, ta, send));
+    return [h('div', { id: 'push-slot' }, pushBanner()), list, composer];
+  }
+
+  /** Repaints only the messages so a half-typed message and the keyboard stay put. */
+  function refreshChatView() {
+    var list = $('chat-list');
+    if (!list || chat.status !== 'ready') return false;
+    var stick = nearBottom();
+    drawChatList(list, stick);
+    var slot = $('push-slot'); if (slot) { slot.textContent = ''; add(slot, pushBanner()); }
+    var send = document.querySelector('.composer .send'), ta = document.querySelector('.composer textarea');
+    if (send && ta) send.disabled = !ta.value.trim();
+    return true;
+  }
+
+  function svgSend() {
+    var s = svgEl('svg', { viewBox: '0 0 24 24', width: '22', height: '22', 'aria-hidden': 'true' });
+    s.appendChild(svgEl('path', { d: 'M4 12l16-8-6 16-2.5-6.5L4 12z', fill: 'currentColor' }));
+    return s;
+  }
+
+  /** Keeps the message box above the keyboard on phones. */
+  function placeComposer() {
+    var c = document.querySelector('.composer');
+    if (!c) { document.body.classList.remove('typing'); return; }
+    var vv = window.visualViewport;
+    var kb = vv ? Math.max(0, window.innerHeight - vv.height - vv.offsetTop) : 0;
+    var typing = kb > 80;
+    document.body.classList.toggle('typing', typing);
+    c.style.bottom = typing ? kb + 'px' : '';
+  }
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', placeComposer);
+    window.visualViewport.addEventListener('scroll', placeComposer);
+  }
+
+  // ---------- push notifications ----------
+  /** install (iPhone browser tab: needs the Home Screen app) | unsupported | default | granted | denied */
+  function pushState() {
+    if (isIOS && !isStandalone) return 'install';
+    if (!FB || !('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return 'unsupported';
+    return Notification.permission;
+  }
+
+  /** Must run straight from a tap: iPhone only shows the permission prompt for a direct tap. */
+  function turnOnPush(btn) {
+    if (btn) btn.disabled = true;
+    var ask;
+    try { ask = Notification.requestPermission(); } catch (e) { ask = null; }
+    Promise.resolve(ask).then(function (p) {
+      p = p || Notification.permission;
+      if (p !== 'granted') throw new Error(p === 'denied' ? 'Notifications are blocked. Turn them on in Settings › Notifications › Mockingjay.' : 'Notifications weren\'t turned on.');
+      return registerPush();
+    }).then(function () {
+      toast('Notifications are on');
+      render();
+    }).catch(function (e) {
+      if (btn) btn.disabled = false;
+      toast(e.message || 'Couldn\'t turn on notifications.', true);
+      render();
+    });
+  }
+
+  /** Registers this phone with Firebase Cloud Messaging and saves its token for the league's script. */
+  function registerPush() {
+    var reg;
+    return navigator.serviceWorker.register('sw.js', { scope: './' })
+      .then(function (r) { reg = r; return fbInit(); })
+      .then(function () { return msgPromise || (msgPromise = loadScript(FB_SDK + 'firebase-messaging-compat.js').catch(function (e) { msgPromise = null; throw e; })); })
+      .then(function () { return navigator.serviceWorker.ready; })
+      .then(function () { return firebase.messaging().getToken({ vapidKey: FB.vapidKey, serviceWorkerRegistration: reg }); })
+      .then(function (token) {
+        if (!token) throw new Error('This phone didn\'t give a notification address. Try again.');
+        return sha256Hex(token).then(function (id) {
+          var mark = lsGet(LS.pushTok) || '';
+          var parts = mark.split('|');
+          if (parts[0] === id && parts[1] === chat.uid && Date.now() - Number(parts[2] || 0) < 7 * 864e5) return;
+          return firebase.firestore().collection('pushTokens').doc(id).set({
+            uid: firebase.auth().currentUser.uid, token: token,
+            platform: isIOS ? 'ios' : /android/i.test(ua) ? 'android' : 'web',
+            updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+          }).then(function () { lsSet(LS.pushTok, id + '|' + firebase.auth().currentUser.uid + '|' + Date.now()); });
+        });
+      });
+  }
+
+  function sha256Hex(s) {
+    return crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)).then(function (buf) {
+      return Array.prototype.map.call(new Uint8Array(buf), function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+    });
+  }
+
+  /** Where a tapped notification should land. */
+  function openFromLink(url) {
+    var m = String(url || '').match(/#(\w+)/);
+    var where = m ? m[1] : '';
+    if (where === 'admin') { if (state.data && state.data.isAdmin) openProfile(false); return; }
+    if (/^(picks|week|chat|standings|stats)$/.test(where)) go(where);
+  }
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('message', function (e) {
+      if (e.data && e.data.type === 'open') openFromLink(e.data.url);
+    });
+  }
+
+  function notificationSettings() {
+    var ps = pushState();
+    var box = h('div', { class: 'stack' });
+    if (ps === 'granted') {
+      var test = h('button', { class: 'btn secondary', type: 'button', onclick: function () {
+        test.disabled = true;
+        registerPush().then(function () { return api('push.test'); })
+          .then(function (r) { test.disabled = false; toast(r.message); })
+          .catch(function (e) { test.disabled = false; toast(e.message, true); });
+      } }, 'Send me a test notification');
+      box.appendChild(h('p', { class: 'muted small', style: 'margin:0', text: 'On for this phone: chat messages, picks revealed at kickoff, your graded bets, and reminders when you have wagers left.' }));
+      box.appendChild(test);
+    } else if (ps === 'default') {
+      var on = h('button', { class: 'btn primary', type: 'button', onclick: function () { closeSheet(); turnOnPush(null); } }, 'Turn on notifications');
+      box.appendChild(on);
+    } else if (ps === 'denied') {
+      box.appendChild(h('p', { class: 'muted small', style: 'margin:0', text: 'Blocked. Turn them on in your phone\'s Settings › Notifications › Mockingjay.' }));
+    } else if (ps === 'install') {
+      box.appendChild(h('p', { class: 'muted small', style: 'margin:0', text: 'Add Mockingjay to your Home Screen first. iPhone only allows notifications for installed apps.' }));
+    } else {
+      box.appendChild(h('p', { class: 'muted small', style: 'margin:0', text: 'This browser doesn\'t support notifications.' }));
+    }
+    return box;
   }
 
   // ---------- Standings ----------
@@ -512,7 +911,7 @@
           h('div', null, h('span', { text: 'ROI' }), h('b', { class: cls(p.roi || 0), text: signPct(p.roi) })),
           h('div', null, h('span', { text: 'Streak' }), h('b', { text: (hot ? '🔥 ' : '') + st })))));
     });
-    out.push(h('p', { class: 'muted small', style: 'text-align:center', text: 'Tap a player to compare stats head to head. Updated ' + (s.updated || '') }));
+    out.push(h('p', { class: 'muted small', style: 'text-align:center', text: 'Tap a player to compare stats head to head. Updated ' + (hasTs(s.updatedMs) ? fmtStamp(s.updatedMs) : (s.updated || '')) }));
     return out;
   }
 
@@ -644,6 +1043,7 @@
     var d = state.data;
     if (!d) return;
     if (d.profilesVersion) refreshProfiles(d.profilesVersion);
+    startChat();
     var meBtn = $('me'); if (meBtn) { meBtn.hidden = false; meBtn.textContent = ''; meBtn.appendChild(avatar(d.player, 32)); }
     var ready = isStandalone || !isIOS; // on iPhone, set up after installing to the Home Screen
     if (!ready || $('sheet').hidden === false || state.tourOn) return;
@@ -757,6 +1157,8 @@
 
     panel.appendChild(h('div', { class: 'section-title', text: 'Invite a friend' }));
     panel.appendChild(inviteForm(false));
+    panel.appendChild(h('div', { class: 'section-title', text: 'Notifications' }));
+    panel.appendChild(notificationSettings());
     panel.appendChild(h('div', { class: 'section-title', text: 'App' }));
     panel.appendChild(h('div', { class: 'stack' },
       h('button', { class: 'btn secondary', type: 'button', onclick: function () { closeSheet(); startTour(); } }, 'Replay the tour')));
@@ -835,7 +1237,7 @@
     { sel: '.game', title: 'Pick a game', text: 'Tap any game to bet the moneyline, the spread, or the O/U total. You can stack more than one bet on the same game.', tab: 'picks' },
     { sel: '#meter', title: '3 bets a week', text: 'You get 3 wagers per week. Each game locks at its own kickoff, and your line is locked the moment you bet.' },
     { sel: '[data-tab="week"]', title: 'This Week', text: 'Your bets and how they\'re doing. Everyone else\'s picks appear here as each game kicks off.' },
-    { sel: '[data-tab="chat"]', title: 'Chat', text: 'Smack talk lives here. Group chat and notifications arrive in the next update.' },
+    { sel: '[data-tab="chat"]', title: 'Chat', text: 'Smack talk lives here. Picks revealed at kickoff and graded bets post here too. Turn on notifications to get a buzz.', notify: true },
     { sel: '[data-tab="standings"]', title: 'Standings', text: 'The leaderboard, updated as games are graded. Tap a player to compare stats.' },
     { sel: '[data-tab="stats"]', title: 'Stats', text: 'Your numbers against the league, or head to head with any player.' }
   ];
@@ -873,6 +1275,12 @@
       card.appendChild(h('div', { class: 'tour-step', text: (i + 1) + ' of ' + TOUR.length }));
       card.appendChild(h('h3', { text: step.title }));
       card.appendChild(h('p', { text: step.text }));
+      if (step.notify && pushState() === 'default' && state.data && state.data.chat && state.data.chat.enabled) {
+        var nb = h('button', { class: 'btn secondary', type: 'button', style: 'margin-top:10px', onclick: function () { turnOnPush(nb); } }, 'Turn on notifications');
+        card.appendChild(nb);
+      } else if (step.notify && pushState() === 'install') {
+        card.appendChild(h('p', { class: 'small', style: 'margin-top:8px;color:var(--mint)', text: 'Notifications work once Mockingjay is on your Home Screen.' }));
+      }
       card.appendChild(dots);
       card.appendChild(h('div', { class: 'actions' },
         i > 0 ? h('button', { class: 'btn secondary', type: 'button', onclick: function () { i--; place(); } }, 'Back') : null,
@@ -961,6 +1369,7 @@
     state.tab = tab; lsSet(LS.tab, tab);
     window.scrollTo(0, 0);
     render();
+    if (tab === 'chat') updateUnread();
   }
   document.querySelectorAll('.tabbar button').forEach(function (b) { b.addEventListener('click', function () { go(b.dataset.tab); }); });
   $('refresh').addEventListener('click', function () { load(); });
@@ -970,13 +1379,18 @@
   });
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !$('sheet').hidden) closeSheet(); });
   document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible' && state.token && Date.now() - state.lastLoad > 60000) load({ quiet: true });
+    if (document.visibilityState !== 'visible' || !state.token) return;
+    if (state.data) { render(); updateUnread(); } // times follow the phone's current time zone
+    if (Date.now() - state.lastLoad > 60000) load({ quiet: true });
   });
 
   // ---------- start ----------
   state.token = readToken();
   var savedTab = lsGet(LS.tab);
   if (savedTab && /^(picks|week|chat|standings|stats)$/.test(savedTab)) state.tab = savedTab;
+  var startHash = location.hash.slice(1);
+  if (/^(picks|week|chat|standings|stats)$/.test(startHash)) state.tab = startHash;
+  if (startHash) { try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* ignore */ } }
   state.opp = lsGet(LS.opp) || null;
   $('me').addEventListener('click', function () { if (state.data) openProfile(false); });
   setTimeout(checkForUpdate, 1500);
@@ -989,5 +1403,5 @@
   } catch (e) { /* ignore bad cache */ }
   render();
   if (state.data) afterLoad();
-  load({ quiet: !!state.data });
+  load({ quiet: !!state.data }).then(function () { if (startHash === 'admin' && state.data && state.data.isAdmin) openProfile(false); });
 })();
