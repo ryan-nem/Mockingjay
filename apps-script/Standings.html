@@ -1,0 +1,322 @@
+<!-- ================================================================
+  STANDINGS TAB for Picks.html
+  Add this file in Apps Script as an HTML file named exactly "Standings".
+  Then in Picks.html, just above </body>, add this one line:
+     <?!= HtmlService.createHtmlOutputFromFile('Standings').getContent() ?>
+  It adds a Picks | Standings switcher under the header on its own.
+================================================================ -->
+<style>
+  .st-tabs { display: flex; gap: 4px; margin: 12px 16px 4px; padding: 4px; background: #dfe3e9; border-radius: 999px; }
+  .st-tabs button { flex: 1; border: 0; background: transparent; padding: 9px 0; border-radius: 999px; cursor: pointer;
+    font-family: var(--display, "Barlow Condensed", system-ui, sans-serif); font-weight: 700; font-size: 17px; letter-spacing: .04em; text-transform: uppercase; color: #4a5670; }
+  .st-tabs button[aria-selected="true"] { background: #14213d; color: #fff; box-shadow: 0 1px 3px rgba(20,33,61,.25); }
+
+  #standingsView { --p0: #2a78d6; --p1: #eb6834; --p2: #1baf7a; --p3: #eda100; --p4: #e87ba4; --p5: #008300;
+    --st-ink: #14213d; --st-soft: #4a5670; --st-line: #d5d9e0; --st-good: #14803f; --st-bad: #c0352b; --st-flag: #ffc400;
+    padding: 8px 16px 24px; color: var(--st-ink); }
+  #standingsView[hidden] { display: none; }
+  .st-d { font-family: var(--display, "Barlow Condensed", "Arial Narrow", system-ui, sans-serif); }
+  .st-num { font-variant-numeric: tabular-nums; }
+  .st-up { color: var(--st-good); } .st-down { color: var(--st-bad); }
+
+  .st-hero { position: relative; overflow: hidden; background: var(--st-ink); color: #fff; border-radius: 16px; padding: 16px 18px 18px; margin-top: 8px; }
+  .st-hero::after { content: ""; position: absolute; right: -40px; top: -40px; width: 160px; height: 160px; border-radius: 50%;
+    background: repeating-linear-gradient(135deg, rgba(255,196,0,.18) 0 6px, transparent 6px 14px); }
+  .st-kicker { font-size: 13px; letter-spacing: .14em; text-transform: uppercase; color: var(--st-flag); font-weight: 600; }
+  .st-hero h2 { margin: 2px 0 2px; font-size: 32px; line-height: 1.05; font-weight: 700; }
+  .st-hero p { margin: 0; opacity: .82; font-size: 15px; }
+  .st-pot { display: flex; gap: 20px; margin-top: 14px; padding-top: 12px; border-top: 1px solid rgba(255,255,255,.15); }
+  .st-pot div { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; opacity: .7; }
+  .st-pot b { display: block; font-size: 22px; opacity: 1; letter-spacing: 0; color: #fff; }
+
+  .st-h { display: flex; justify-content: space-between; align-items: baseline; margin: 24px 2px 10px; }
+  .st-h h3 { margin: 0; font-size: 21px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+  .st-h span { font-size: 13px; color: var(--st-soft); }
+
+  .st-card { position: relative; background: #fff; border-radius: 14px; padding: 14px 14px 12px 18px; margin-bottom: 10px;
+    box-shadow: 0 1px 2px rgba(20,33,61,.08); border: 1px solid var(--st-line); }
+  .st-card::before { content: ""; position: absolute; left: 0; top: 12px; bottom: 12px; width: 5px; border-radius: 0 4px 4px 0; background: var(--c); }
+  .st-card.me { border-color: var(--st-ink); box-shadow: 0 0 0 1px var(--st-ink); }
+  .st-row1 { display: grid; grid-template-columns: 40px 1fr auto; align-items: center; gap: 8px; }
+  .st-rank { font-size: 40px; font-weight: 700; line-height: .9; color: var(--st-ink); }
+  .st-rank.r1 { color: #b38900; }
+  .st-name { font-size: 24px; font-weight: 700; line-height: 1; }
+  .st-you { font-family: var(--body, system-ui); font-size: 11px; font-weight: 600; background: var(--st-flag); color: var(--st-ink);
+    padding: 2px 7px; border-radius: 999px; vertical-align: 4px; margin-left: 6px; letter-spacing: .04em; }
+  .st-move { font-size: 12px; font-weight: 600; margin-top: 3px; color: var(--st-soft); }
+  .st-bank { text-align: right; }
+  .st-bank b { display: block; font-size: 28px; font-weight: 700; line-height: 1; }
+  .st-chip { display: inline-block; margin-top: 4px; font-size: 13px; font-weight: 600; padding: 2px 8px; border-radius: 999px; }
+  .st-chip.st-up { background: #e0f4e8; } .st-chip.st-down { background: #fbe5e2; } .st-chip.st-even { background: #eef0f3; color: var(--st-soft); }
+  .st-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--st-line); }
+  .st-stats div { font-size: 11px; color: var(--st-soft); text-transform: uppercase; letter-spacing: .06em; }
+  .st-stats b { display: block; font-size: 19px; color: var(--st-ink); letter-spacing: 0; font-weight: 700; }
+  .st-gap { font-size: 12px; color: var(--st-soft); margin-top: 8px; }
+
+  .st-panel { background: #fff; border: 1px solid var(--st-line); border-radius: 14px; padding: 12px; }
+  .st-legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; color: var(--st-soft); margin: 0 4px 6px; }
+  .st-legend i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; background: var(--c); vertical-align: middle; margin-right: 6px; }
+  .st-chart { position: relative; touch-action: pan-y; }
+  .st-chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+  .st-chart text { font-family: var(--body, system-ui); }
+  .st-tip { position: absolute; top: 0; pointer-events: none; background: var(--st-ink); color: #fff; border-radius: 10px; padding: 8px 10px;
+    font-size: 13px; line-height: 1.5; min-width: 130px; opacity: 0; transition: opacity .12s; box-shadow: 0 4px 14px rgba(0,0,0,.2); }
+  .st-tip.on { opacity: 1; }
+  .st-tip i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--c); margin-right: 6px; }
+  .st-tip span { float: right; margin-left: 12px; }
+
+  .st-grid { width: 100%; border-collapse: separate; border-spacing: 3px; font-size: 14px; }
+  .st-grid th { font-weight: 600; color: var(--st-soft); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; padding: 2px 0 4px; }
+  .st-grid th i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--c); margin-right: 4px; }
+  .st-grid td { text-align: center; padding: 8px 2px; border-radius: 7px; font-weight: 600; }
+  .st-grid td.wk { text-align: left; color: var(--st-soft); font-weight: 600; padding-left: 4px; width: 52px; white-space: nowrap; }
+  .st-grid td.none { color: #a4acba; font-weight: 400; background: #f5f6f8; }
+  .st-grid td.star::after { content: " ★"; color: #b38900; }
+
+  .st-types { width: 100%; border-collapse: collapse; font-size: 14px; }
+  .st-types th { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--st-soft); font-weight: 600; text-align: right; padding: 0 4px 6px; }
+  .st-types th:first-child { text-align: left; }
+  .st-types td { padding: 8px 4px; border-top: 1px solid var(--st-line); text-align: right; vertical-align: top; }
+  .st-types td:first-child { text-align: left; font-weight: 600; }
+  .st-types small { display: block; font-size: 12px; font-weight: 600; }
+  .st-types td.dim { color: #a4acba; }
+
+  .st-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .st-tile { background: #fff; border: 1px solid var(--st-line); border-radius: 14px; padding: 12px; }
+  .st-tile .lbl { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--st-soft); font-weight: 600; }
+  .st-tile b { display: block; font-size: 26px; font-weight: 700; line-height: 1.1; margin-top: 4px; }
+  .st-tile .who { font-weight: 600; font-size: 14px; margin-top: 2px; }
+  .st-tile .what { font-size: 12px; color: var(--st-soft); margin-top: 2px; line-height: 1.35; }
+
+  .st-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 18px; font-size: 12px; color: var(--st-soft); }
+  .st-foot button { border: 1px solid var(--st-line); background: #fff; border-radius: 999px; padding: 6px 14px; font-weight: 600; cursor: pointer; }
+  .st-load { padding: 48px 0; text-align: center; color: var(--st-soft); }
+  .st-skel { height: 96px; border-radius: 14px; margin: 10px 0; background: linear-gradient(90deg, #e4e7ec 0%, #f2f4f6 50%, #e4e7ec 100%); background-size: 200% 100%; animation: stsk 1.2s infinite linear; }
+  @keyframes stsk { to { background-position: -200% 0; } }
+  @media (prefers-reduced-motion: reduce) { .st-skel { animation: none; } }
+</style>
+
+<section id="standingsView" hidden aria-live="polite">
+  <div class="st-skel"></div><div class="st-skel"></div><div class="st-skel"></div>
+</section>
+
+<script>
+(function () {
+  var view = document.getElementById('standingsView');
+  var loaded = false, data = null;
+
+  // ---------- tab switcher (inserted right under the page header) ----------
+  var tabs = document.createElement('div');
+  tabs.className = 'st-tabs'; tabs.setAttribute('role', 'tablist');
+  tabs.innerHTML = '<button role="tab" data-t="picks" aria-selected="true">Picks</button>' +
+                   '<button role="tab" data-t="standings" aria-selected="false">Standings</button>';
+  var header = document.querySelector('header');
+  if (header && header.parentNode) header.parentNode.insertBefore(tabs, header.nextSibling);
+  else document.body.insertBefore(tabs, document.body.firstChild);
+
+  var stash = [];
+  function show(t) {
+    tabs.querySelectorAll('button').forEach(function (b) { b.setAttribute('aria-selected', String(b.dataset.t === t)); });
+    if (t === 'standings') {
+      stash = [];
+      Array.prototype.forEach.call(document.body.children, function (el) {
+        if (el === header || el === tabs || el === view || el.tagName === 'SCRIPT' || el.tagName === 'STYLE') return;
+        if (!el.hidden) { stash.push(el); el.hidden = true; }
+      });
+      view.hidden = false;
+      if (!loaded) load(); else draw();
+    } else {
+      view.hidden = true;
+      stash.forEach(function (el) { el.hidden = false; });
+    }
+    window.scrollTo(0, 0);
+  }
+  tabs.addEventListener('click', function (e) { var b = e.target.closest('button'); if (b) show(b.dataset.t); });
+
+  // ---------- data ----------
+  function load() {
+    view.innerHTML = '<div class="st-skel"></div><div class="st-skel"></div><div class="st-skel"></div>';
+    getToken(function (tok) {
+      google.script.run
+        .withSuccessHandler(function (d) { data = d; loaded = true; render(); })
+        .withFailureHandler(function (err) { view.innerHTML = '<div class="st-load">Couldn’t load standings.<br>' + esc(err && err.message || err) + '<br><br><button onclick="this.closest(\'section\').dispatchEvent(new Event(\'st-reload\'))">Try again</button></div>'; })
+        .getStandings(tok);
+    });
+  }
+  view.addEventListener('st-reload', load);
+  function getToken(cb) {
+    if (window.STANDINGS_TOKEN) return cb(window.STANDINGS_TOKEN);
+    try { google.script.url.getLocation(function (loc) { cb((loc.parameter && loc.parameter.t) || ''); }); }
+    catch (e) { cb(''); }
+  }
+
+  // ---------- helpers ----------
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function money(n, signed) {
+    var a = Math.abs(n), s = '$' + a.toLocaleString('en-US', { minimumFractionDigits: a >= 1000 ? 0 : 2, maximumFractionDigits: a >= 1000 ? 0 : 2 });
+    if (signed) return (n > 0.004 ? '+' : n < -0.004 ? '−' : '') + s;
+    return (n < 0 ? '−' : '') + s;
+  }
+  function moneyFull(n) { return (n < 0 ? '−' : '') + '$' + Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+  function cls(n) { return n > 0.004 ? 'st-up' : n < -0.004 ? 'st-down' : 'st-even'; }
+  function pct(x) { return x == null ? '—' : Math.round(x * 100) + '%'; }
+  function color(slot) { return 'var(--p' + (slot % 6) + ')'; }
+  function teamShort(m) { return String(m).replace(/ @ /, ' @ '); }
+
+  // ---------- render ----------
+  function render() {
+    var d = data, P = d.players, lead = P[0], second = P[1];
+    if (!P.length || !d.lastGradedWeek) { view.innerHTML = '<div class="st-load">No graded bets yet. Standings show up after the first results.</div>'; return; }
+    var margin = second ? lead.bankroll - second.bankroll : 0;
+    var html = '';
+
+    // hero
+    html += '<div class="st-hero"><div class="st-kicker">Through Week ' + d.lastGradedWeek + '</div>' +
+      '<h2 class="st-d">' + (margin < 0.005 && second ? 'Dead heat at the top' : esc(lead.name) + ' leads by ' + money(margin)) + '</h2>' +
+      '<p>' + (second ? esc(second.name) + ' is chasing' + (P[2] ? ', ' + esc(P[2].name) + ' is ' + money(lead.bankroll - P[2].bankroll) + ' back' : '') + '.' : '') + '</p>' +
+      '<div class="st-pot"><div>Total pot<b class="st-d st-num">' + money(d.pot) + '</b></div>' +
+      '<div>vs. start<b class="st-d st-num">' + money(d.pot - d.start * P.length, true) + '</b></div>' +
+      '<div>Bets graded<b class="st-d st-num">' + P.reduce(function (s, p) { return s + p.bets; }, 0) + '</b></div></div></div>';
+
+    // leaderboard
+    html += '<div class="st-h"><h3 class="st-d">Leaderboard</h3><span>Started at ' + money(d.start) + '</span></div>';
+    P.forEach(function (p, i) {
+      var mv = p.move > 0 ? '▲ ' + p.move + ' this week' : p.move < 0 ? '▼ ' + Math.abs(p.move) + ' this week' : '';
+      var st = p.streak.kind ? (p.streak.kind === 'w' ? 'W' : 'L') + p.streak.n : '—';
+      var lw = p.lastWeekNet;
+      html += '<div class="st-card' + (p.name === d.viewer ? ' me' : '') + '" style="--c:' + color(p.slot) + '">' +
+        '<div class="st-row1"><div class="st-rank st-d' + (p.rank === 1 ? ' r1' : '') + '">' + p.rank + '</div>' +
+        '<div><div class="st-name st-d">' + esc(p.name) + (p.name === d.viewer ? '<span class="st-you">YOU</span>' : '') + '</div>' +
+        '<div class="st-move ' + (p.move > 0 ? 'st-up' : p.move < 0 ? 'st-down' : '') + '">' + (mv || (lw == null ? 'Sat out Week ' + d.lastGradedWeek : 'Week ' + d.lastGradedWeek + ': <span class="' + cls(lw) + '">' + money(lw, true) + '</span>')) + '</div></div>' +
+        '<div class="st-bank"><b class="st-d st-num">' + money(p.bankroll) + '</b><span class="st-chip st-num ' + cls(p.delta) + '">' + money(p.delta, true) + '</span></div></div>' +
+        '<div class="st-stats">' +
+          '<div>Record<b class="st-d st-num">' + p.record.w + '–' + p.record.l + (p.record.p ? '–' + p.record.p : '') + '</b></div>' +
+          '<div>Win %<b class="st-d st-num">' + pct(p.winPct) + '</b></div>' +
+          '<div>ROI<b class="st-d st-num ' + (p.roi == null ? '' : cls(p.roi)) + '">' + (p.roi == null ? '—' : (p.roi > 0 ? '+' : '') + (p.roi * 100).toFixed(1) + '%') + '</b></div>' +
+          '<div>Streak<b class="st-d ' + (p.streak.kind === 'w' ? 'st-up' : p.streak.kind === 'l' ? 'st-down' : '') + '">' + (p.streak.kind === 'w' && p.streak.n >= 3 ? '🔥' : '') + st + '</b></div>' +
+        '</div>' +
+        (i > 0 ? '<div class="st-gap">' + money(lead.bankroll - p.bankroll) + ' behind ' + esc(lead.name) + '</div>' : '') +
+        '</div>';
+    });
+
+    // chart
+    html += '<div class="st-h"><h3 class="st-d">Bankroll race</h3><span>Tap the chart for any week</span></div>' +
+      '<div class="st-panel"><div class="st-legend">' + P.map(function (p) { return '<span style="--c:' + color(p.slot) + '"><i></i>' + esc(p.name) + '</span>'; }).join('') + '</div>' +
+      '<div class="st-chart" id="stChart"></div></div>';
+
+    // week grid
+    var ordered = P.slice().sort(function (a, b) { return a.slot - b.slot; });
+    var maxAbs = 1;
+    d.weekly.forEach(function (w) { w.nets.forEach(function (n) { if (n !== null) maxAbs = Math.max(maxAbs, Math.abs(n)); }); });
+    html += '<div class="st-h"><h3 class="st-d">Week by week</h3><span>★ week winner</span></div><div class="st-panel"><table class="st-grid st-num"><thead><tr><th></th>' +
+      ordered.map(function (p) { return '<th style="--c:' + color(p.slot) + '"><i></i>' + esc(p.name) + '</th>'; }).join('') + '</tr></thead><tbody>';
+    d.weekly.slice().reverse().forEach(function (w) {
+      html += '<tr><td class="wk">Wk ' + w.week + '</td>';
+      ordered.forEach(function (p) {
+        var n = w.nets[p.slot];
+        if (n === null || n === undefined) { html += '<td class="none">—</td>'; return; }
+        var a = Math.min(1, Math.abs(n) / maxAbs), alpha = (0.12 + a * 0.5).toFixed(2);
+        var bg = n > 0.004 ? 'rgba(20,128,63,' + alpha + ')' : n < -0.004 ? 'rgba(192,53,43,' + alpha + ')' : '#eef0f3';
+        var fg = a > 0.55 ? '#fff' : (n > 0 ? '#0e5a2c' : n < 0 ? '#8c2219' : '#4a5670');
+        html += '<td class="' + (w.winner === p.name ? 'star' : '') + '" style="background:' + bg + ';color:' + fg + '">' + money(n, true) + '</td>';
+      });
+      html += '</tr>';
+    });
+    html += '</tbody></table></div>';
+
+    // bet types
+    html += '<div class="st-h"><h3 class="st-d">By bet type</h3><span>Record · net</span></div><div class="st-panel"><table class="st-types st-num"><thead><tr><th>Player</th><th>Moneyline</th><th>Spread</th><th>Total</th></tr></thead><tbody>';
+    P.forEach(function (p) {
+      html += '<tr><td><span style="color:' + color(p.slot) + '">●</span> ' + esc(p.name) + '</td>';
+      ['ML', 'Spread', 'Total'].forEach(function (t) {
+        var x = p.byType[t] || { w: 0, l: 0, p: 0, net: 0 };
+        if (!(x.w + x.l + x.p)) { html += '<td class="dim">—</td>'; return; }
+        html += '<td>' + x.w + '–' + x.l + (x.p ? '–' + x.p : '') + '<small class="' + cls(x.net) + '">' + money(x.net, true) + '</small></td>';
+      });
+      html += '</tr>';
+    });
+    html += '</tbody></table></div>';
+
+    // highlights
+    var h = d.highlights;
+    html += '<div class="st-h"><h3 class="st-d">Season highlights</h3></div><div class="st-tiles">';
+    html += tile('Biggest hit', h.bigWin, function (x) { return '<b class="st-d st-num st-up">' + money(x.net, true) + '</b><div class="who">' + esc(x.player) + ' · Wk ' + x.week + '</div><div class="what">' + esc(x.pick) + ' on ' + money(x.wager) + '</div>'; });
+    html += tile('Worst beat', h.bigLoss, function (x) { return '<b class="st-d st-num st-down">' + money(x.net, true) + '</b><div class="who">' + esc(x.player) + ' · Wk ' + x.week + '</div><div class="what">' + esc(x.pick) + '</div>'; });
+    html += tile('Best week', h.bestWeek, function (x) { return '<b class="st-d st-num st-up">' + money(x.net, true) + '</b><div class="who">' + esc(x.player) + '</div><div class="what">Week ' + x.week + '</div>'; });
+    html += tile('Hottest streak', h.hotStreak, function (x) { return '<b class="st-d">🔥 W' + x.n + '</b><div class="who">' + esc(x.player) + '</div><div class="what">' + x.n + ' straight winners, still alive</div>'; });
+    html += '</div>';
+
+    html += '<div class="st-foot"><span>Graded results only · updated ' + esc(d.updated || '') + '</span><button type="button" id="stRefresh">Refresh</button></div>';
+    view.innerHTML = html;
+    document.getElementById('stRefresh').onclick = load;
+    draw();
+  }
+  function tile(label, x, body) { return '<div class="st-tile"><div class="lbl">' + label + '</div>' + (x ? body(x) : '<b class="st-d" style="color:#a4acba">—</b>') + '</div>'; }
+
+  // ---------- chart (inline SVG, no libraries) ----------
+  function draw() {
+    var box = document.getElementById('stChart');
+    if (!box || !data || view.hidden) return;
+    var P = data.players, n = data.weeks.length + 1;
+    var W = Math.max(280, box.clientWidth), H = 230, L = 44, R = 78, T = 12, B = 26;
+    var all = [data.start];
+    P.forEach(function (p) { all = all.concat(p.series); });
+    var lo = Math.min.apply(null, all), hi = Math.max.apply(null, all), pad = (hi - lo) * 0.08 || 500;
+    lo -= pad; hi += pad;
+    var step = niceStep((hi - lo) / 4);
+    lo = Math.floor(lo / step) * step; hi = Math.ceil(hi / step) * step;
+    function x(i) { return L + (W - L - R) * (n === 1 ? 0 : i / (n - 1)); }
+    function y(v) { return T + (H - T - B) * (1 - (v - lo) / (hi - lo)); }
+
+    var s = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Bankroll by week for each player">';
+    for (var v = lo; v <= hi + 0.01; v += step) {
+      s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y(v) + '" y2="' + y(v) + '" stroke="#e6e9ee" stroke-width="1"/>' +
+           '<text x="' + (L - 6) + '" y="' + (y(v) + 4) + '" text-anchor="end" font-size="11" fill="#6b7489">$' + (v / 1000).toFixed(v % 1000 ? 1 : 0) + 'k</text>';
+    }
+    s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y(data.start) + '" y2="' + y(data.start) + '" stroke="#14213d" stroke-opacity=".45" stroke-dasharray="4 4" stroke-width="1"/>';
+    var every = n > 12 ? 2 : 1;
+    for (var i = 0; i < n; i++) {
+      if (i % every && i !== n - 1) continue;
+      s += '<text x="' + x(i) + '" y="' + (H - 6) + '" text-anchor="middle" font-size="11" fill="#6b7489">' + (i === 0 ? 'Start' : data.weeks[i - 1]) + '</text>';
+    }
+    // lines: leader drawn last so it sits on top
+    P.slice().reverse().forEach(function (p) {
+      var c = getComputedStyle(view).getPropertyValue('--p' + (p.slot % 6)).trim();
+      var pts = p.series.map(function (v, i) { return x(i).toFixed(1) + ',' + y(v).toFixed(1); }).join(' ');
+      s += '<polyline points="' + pts + '" fill="none" stroke="' + c + '" stroke-width="2.25" stroke-linejoin="round" stroke-linecap="round"/>' +
+           '<circle cx="' + x(n - 1) + '" cy="' + y(p.bankroll) + '" r="4.5" fill="' + c + '" stroke="#fff" stroke-width="2"/>';
+    });
+    // end labels, nudged apart so they never collide
+    var labs = P.map(function (p) { return { p: p, y: y(p.bankroll) }; }).sort(function (a, b) { return a.y - b.y; });
+    for (var k = 1; k < labs.length; k++) if (labs[k].y - labs[k - 1].y < 26) labs[k].y = labs[k - 1].y + 26;
+    labs.forEach(function (l) {
+      s += '<text x="' + (W - R + 10) + '" y="' + (l.y - 1) + '" font-size="12" font-weight="600" fill="#14213d">' + esc(l.p.name) + '</text>' +
+           '<text x="' + (W - R + 10) + '" y="' + (l.y + 12) + '" font-size="11" fill="#4a5670">' + money(l.p.bankroll) + '</text>';
+    });
+    s += '<line id="stX" y1="' + T + '" y2="' + (H - B) + '" stroke="#14213d" stroke-width="1" opacity="0"/>';
+    s += '<rect id="stHit" x="' + L + '" y="0" width="' + (W - L - R) + '" height="' + H + '" fill="transparent"/></svg><div class="st-tip" id="stTip"></div>';
+    box.innerHTML = s;
+
+    var svg = box.querySelector('svg'), hit = box.querySelector('#stHit'), xl = box.querySelector('#stX'), tip = box.querySelector('#stTip');
+    function move(ev) {
+      var r = svg.getBoundingClientRect(), px = (ev.clientX - r.left) * (W / r.width);
+      var i = Math.max(0, Math.min(n - 1, Math.round((px - L) / ((W - L - R) / Math.max(1, n - 1)))));
+      xl.setAttribute('x1', x(i)); xl.setAttribute('x2', x(i)); xl.setAttribute('opacity', '.35');
+      var rows = P.slice().sort(function (a, b) { return b.series[i] - a.series[i]; });
+      tip.innerHTML = '<b>' + (i === 0 ? 'Start' : 'After Week ' + data.weeks[i - 1]) + '</b>' + rows.map(function (p) {
+        return '<div style="--c:' + color(p.slot) + '"><i></i>' + esc(p.name) + '<span>' + moneyFull(p.series[i]) + '</span></div>'; }).join('');
+      tip.classList.add('on');
+      var tx = x(i) * (r.width / W), tw = tip.offsetWidth;
+      tip.style.left = Math.max(0, Math.min(r.width - tw, tx + (tx > r.width / 2 ? -tw - 12 : 12))) + 'px';
+    }
+    function leave() { tip.classList.remove('on'); xl.setAttribute('opacity', '0'); }
+    hit.addEventListener('pointermove', move); hit.addEventListener('pointerdown', move); hit.addEventListener('pointerleave', leave);
+  }
+  function niceStep(raw) { var p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p; }
+  var rt; window.addEventListener('resize', function () { clearTimeout(rt); rt = setTimeout(draw, 150); });
+
+  // Deep link: add &tab=standings to a player's link to open straight to this tab
+  try { google.script.url.getLocation(function (loc) { if (loc.parameter && loc.parameter.tab === 'standings') show('standings'); }); } catch (e) {}
+  window.showStandingsTab = function () { show('standings'); };
+})();
+</script>
