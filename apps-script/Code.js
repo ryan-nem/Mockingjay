@@ -1599,81 +1599,108 @@ function updateAnalytics() {
 
 
 // ----------------------------------------------------------------
+// PLAYER EMAILS — every link goes to the player's own Mockingjay app link
+// (personalAppLink). Nothing here links to the Sheet or the old picks page.
+// ----------------------------------------------------------------
+
+/** "Open Mockingjay"-style button that lands on a tab (picks, week, standings, ...). */
+function appButtonHtml_(p, label, tab) {
+  const link = personalAppLink(p);
+  if (!link) return '';
+  return buttonHtml_(link + (tab ? '#' + tab : ''), label);
+}
+
+/** "+$1,234.50" / "−$80.00" */
+function signedUsd_(n) {
+  const v = Number(n) || 0;
+  return (v > 0.004 ? '+' : v < -0.004 ? '−' : '') + fmtUsd_(Math.abs(v));
+}
+
+/** Kickoff in the player's last-seen time zone, e.g. "Sun Dec 13 · 11:00 AM MST". */
+function kickoffFor_(p, tsMs) {
+  const tz = typeof playerTimeZone_ === 'function' ? playerTimeZone_(p.name) : SCHEDULE_TIME_ZONE;
+  return Utilities.formatDate(new Date(tsMs), tz, "EEE MMM d '·' h:mm a z");
+}
+
+const EMAIL_TH_ = 'style="text-align:left;padding:6px 8px;border-bottom:1px solid #dfe3e6;font-size:12px;color:#555"';
+const EMAIL_TD_ = 'style="padding:6px 8px;border-bottom:1px solid #eef0f2;font-size:13px"';
+
+
+// ----------------------------------------------------------------
 // EMAIL: WEEKLY RESULTS SUMMARY (sent after Monday-night grading)
+// One email per player: their own bets, then the shared standings.
 // ----------------------------------------------------------------
 function sendTestWeeklySummaryEmail() { sendWeeklySummaryEmail(true); }
 
 
 function sendWeeklySummaryEmail(testMode) {
   ensureBaselineConfig();
-  const config = getConfig();
-  const week = config.CURRENT_WEEK;
-  const ss = getSS();
-  const url = ss.getUrl();
+  ensurePlayerTokens();
+  const week = getConfig().CURRENT_WEEK;
+  const label = weekLabel_(week);
   const history = getHistoryRows();
   const weekHistory = history.filter(function (r) { return String(r[0]) === String(week); });
   const players = getPlayers();
   const ungraded = findUngradedBets(0).filter(function (m) { return String(m.week) === String(week); });
 
-
-  let html = '<div style="font-family:Arial,sans-serif;">';
-  html += '<h2>🏈 NFL Betting Challenge — Week ' + week + ' Results</h2>';
-
-
-  const bankrolls = {};
+  const bankroll = {}, weekNet = {};
   players.forEach(function (p) {
-    const stats = computePlayerStats(p.name, history, null);
-    bankrolls[p.name] = stats.currentBankroll;
-    const weekRows = weekHistory.filter(function (r) { return r[1] === p.name; });
-    const pending = ungraded.filter(function (m) { return m.player === p.name; });
-
-
-    html += '<h3>' + p.name + ' — Bankroll: $' + stats.currentBankroll.toFixed(2) + '</h3>';
-    if (weekRows.length === 0 && pending.length === 0) {
-      html += '<p><em>No graded bets this week.</em></p>';
-    } else {
-      html += '<table border="1" cellpadding="6" cellspacing="0" style="border-collapse:collapse;font-size:13px;">';
-      html += '<tr style="background:#f0f0f0;"><th>Matchup</th><th>Bet</th><th>Pick</th><th>Wager</th><th>Result</th><th>Net</th></tr>';
-      weekRows.forEach(function (r) {
-        const net = Number(r[10]);
-        const color = net > 0 ? '#38761d' : (net < 0 ? '#cc0000' : '#000000');
-        html += '<tr><td>' + r[3] + '</td><td>' + r[4] + '</td><td>' + r[5] + '</td>' +
-          '<td>$' + Number(r[8]).toFixed(2) + '</td><td>' + r[9] + '</td>' +
-          '<td style="color:' + color + ';font-weight:bold;">$' + net.toFixed(2) + '</td></tr>';
-      });
-      pending.forEach(function (m) {
-        html += '<tr style="background:#fff8e1;"><td>' + m.matchup + '</td><td>' + m.betType + '</td><td>' + m.pick + '</td>' +
-          '<td>$' + m.wager.toFixed(2) + '</td><td><b>Ungraded</b></td><td>—</td></tr>';
-      });
-      html += '</table>';
-    }
+    bankroll[p.name] = computePlayerStats(p.name, history, null).currentBankroll;
+    weekNet[p.name] = round2(weekHistory.filter(function (r) { return r[1] === p.name; })
+      .reduce(function (s, r) { return s + (Number(r[10]) || 0); }, 0));
   });
 
+  // Shared standings table (same for everyone).
+  const ranked = players.slice().sort(function (a, b) { return bankroll[b.name] - bankroll[a.name]; });
+  let standings = '<p style="margin:22px 0 6px;font-weight:700;font-size:16px">Standings</p>' +
+    '<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%">' +
+    '<tr><th ' + EMAIL_TH_ + '>#</th><th ' + EMAIL_TH_ + '>Player</th><th ' + EMAIL_TH_ + '>Bankroll</th><th ' + EMAIL_TH_ + '>' + escapeHtml_(label) + '</th></tr>';
+  ranked.forEach(function (p, i) {
+    const n = weekNet[p.name];
+    const color = n > 0.004 ? '#17734B' : n < -0.004 ? '#c0392b' : '#555';
+    standings += '<tr><td ' + EMAIL_TD_ + '>' + (i + 1) + '</td><td ' + EMAIL_TD_ + '><b>' + escapeHtml_(p.name) + '</b></td>' +
+      '<td ' + EMAIL_TD_ + '>' + fmtUsd_(bankroll[p.name]) + '</td>' +
+      '<td ' + EMAIL_TD_ + '><span style="color:' + color + ';font-weight:700">' + signedUsd_(n) + '</span></td></tr>';
+  });
+  standings += '</table>';
 
-  const playerNames = players.map(function (p) { return p.name; });
-  const maxBankroll = Math.max.apply(null, playerNames.map(function (n) { return bankrolls[n]; }));
-  const leaders = playerNames.filter(function (n) { return bankrolls[n] === maxBankroll; });
-  const leaderText = leaders.length > 1 ? 'Tied: ' + leaders.join(', ') : leaders[0];
-  const totalPot = round2(playerNames.reduce(function (s, n) { return s + bankrolls[n]; }, 0));
-
-
-  if (ungraded.length) {
-    html += '<p style="color:#8a6d00;font-size:12px;">Rows marked Ungraded have no final score yet. ' +
-      'Bankrolls above don\'t include them; they\'ll be added once graded.</p>';
-  }
-  html += '<h3>Standings</h3>';
-  html += '<p>Total Pot: $' + totalPot.toFixed(2) + '<br>Current Leader: <b>' + leaderText + '</b></p>';
-  html += '<p><a href="' + url + '" style="display:inline-block;padding:10px 18px;background:#1155cc;color:#fff;' +
-    'text-decoration:none;font-weight:bold;border-radius:4px;">Open the Spreadsheet →</a></p>';
-  html += '</div>';
-
-
-  const subject = (testMode ? '[TEST] ' : '') + '🏈 NFL Challenge — Week ' + week + ' Results';
-  const recipients = testMode ? [players[0].email] : players.map(function (p) { return p.email; }).filter(Boolean);
-
-
-  deliverEmail(recipients.join(','), subject, html, 'everyone');
-  getSS().toast('Weekly summary email sent' + (testMode ? ' (test, ' + players[0].name + ' only)' : '') + '.');
+  const targets = testMode ? [players[0]] : players;
+  let sent = 0;
+  targets.forEach(function (p) {
+    if (!p.email) return;
+    const mine = weekHistory.filter(function (r) { return r[1] === p.name; });
+    const pending = ungraded.filter(function (m) { return m.player === p.name; });
+    let bets;
+    if (!mine.length && !pending.length) {
+      bets = '<p style="color:#555"><em>No bets graded for you this week.</em></p>';
+    } else {
+      bets = '<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%">' +
+        '<tr><th ' + EMAIL_TH_ + '>Bet</th><th ' + EMAIL_TH_ + '>Wager</th><th ' + EMAIL_TH_ + '>Result</th></tr>';
+      mine.forEach(function (r) {
+        const net = Number(r[10]) || 0;
+        const color = net > 0.004 ? '#17734B' : net < -0.004 ? '#c0392b' : '#555';
+        bets += '<tr><td ' + EMAIL_TD_ + '><b>' + escapeHtml_(r[5]) + '</b><br><span style="color:#777;font-size:12px">' +
+          escapeHtml_(r[3]) + ' · ' + escapeHtml_(r[4]) + '</span></td>' +
+          '<td ' + EMAIL_TD_ + '>' + fmtUsd_(Number(r[8]) || 0) + '</td>' +
+          '<td ' + EMAIL_TD_ + '><span style="color:' + color + ';font-weight:700">' + escapeHtml_(r[9]) + ' ' + signedUsd_(net) + '</span></td></tr>';
+      });
+      pending.forEach(function (m) {
+        bets += '<tr style="background:#fff8e1"><td ' + EMAIL_TD_ + '><b>' + escapeHtml_(m.pick) + '</b><br><span style="color:#777;font-size:12px">' +
+          escapeHtml_(m.matchup) + ' · ' + escapeHtml_(m.betType) + '</span></td>' +
+          '<td ' + EMAIL_TD_ + '>' + fmtUsd_(m.wager) + '</td><td ' + EMAIL_TD_ + '><b>Not graded yet</b></td></tr>';
+      });
+      bets += '</table>';
+      if (pending.length) bets += '<p style="font-size:12px;color:#8a6d00">Bets marked "Not graded yet" have no final score yet. They\'ll be added to your bankroll once graded.</p>';
+    }
+    const html = emailShell_(
+      '<p style="font-size:17px;margin:0 0 4px"><b>' + escapeHtml_(p.name) + ', your ' + escapeHtml_(label) + ' results are in.</b></p>' +
+      '<p style="margin:0 0 14px">Bankroll: <b>' + fmtUsd_(bankroll[p.name]) + '</b> (' + signedUsd_(weekNet[p.name]) + ' this week)</p>' +
+      bets + standings +
+      appButtonHtml_(p, 'See standings in Mockingjay', 'standings'));
+    deliverEmail(p.email, (testMode ? '[TEST] ' : '') + '🏈 Mockingjay — ' + label + ' results', html, p.name);
+    sent++;
+  });
+  getSS().toast('Weekly results email: ' + sent + ' sent' + (testMode ? ' (test, ' + players[0].name + ' only)' : '') + '.');
 }
 
 
@@ -1685,68 +1712,44 @@ function sendTestPicksReminderEmail() { sendPicksReminderEmail(true); }
 
 function sendPicksReminderEmail(testMode) {
   ensureBaselineConfig();
-  const config = getConfig();
-  const week = config.CURRENT_WEEK;
-  const ss = getSS();
-  const url = ss.getUrl();
+  ensurePlayerTokens();
+  const week = getConfig().CURRENT_WEEK;
+  const label = weekLabel_(week);
   const players = getPlayers();
+  const games = readWeekGames(week).filter(function (g) { return g.tsMs !== null; })
+    .sort(function (a, b) { return a.tsMs - b.tsMs; });
 
+  if (!testMode && games.length === 0) return; // e.g. the open week before the Super Bowl
 
-  const gamesSheet = ss.getSheetByName(SHEETS.GAMES);
-  const data = gamesSheet.getDataRange().getValues();
-  const weekGames = data.slice(1).filter(function (r) { return String(r[GAMES_COL.WEEK - 1]) === String(week); });
-
-
-  if (!testMode && weekGames.length === 0) return; // e.g. the open week before the Super Bowl
-  let gamesListHtml;
-  if (weekGames.length === 0) {
-    gamesListHtml = '<p><em>No games loaded yet for this week.</em></p>';
-  } else {
-    gamesListHtml = '<ul>';
-    weekGames.forEach(function (r) {
-      gamesListHtml += '<li>' + r[GAMES_COL.AWAY_TEAM - 1] + ' @ ' + r[GAMES_COL.HOME_TEAM - 1] +
-        ' — ' + r[GAMES_COL.KICKOFF - 1] + '</li>';
-    });
-    gamesListHtml += '</ul>';
-  }
-
-
-  // One email PER player, each with only that player's personal link.
   const targets = testMode ? [players[0]] : players;
+  let sent = 0;
   targets.forEach(function (p) {
-    const link = personalLink(p);
+    if (!p.email) return;
     const status = getPlayerPickStatus(p);
-    const primaryUrl = link || url;
-    const primaryLabel = link ? 'Open my picks →' : 'Open the Spreadsheet →';
-
-
-    let html =
-      '<div style="font-family:Arial,sans-serif;max-width:520px;">' +
-      '<p style="font-size:17px;">🏈 <b>' + p.name + ', Week ' + week + ' picks are open — get your ' + status.max + ' wagers in!</b></p>' +
-      '<p style="font-size:15px;">' + pickStatusHtml(status) + '</p>' +
-      '<p><a href="' + primaryUrl + '" style="display:inline-block;padding:16px 28px;background:#1155cc;color:#fff;' +
-      'text-decoration:none;font-weight:bold;font-size:17px;border-radius:8px;">' + primaryLabel + '</a></p>';
-    if (link) {
-      html += '<p style="font-size:13px;color:#555;">This link is yours alone — please don\'t forward it. ' +
-        'Prefer the spreadsheet? <a href="' + url + '">Open it here</a>.</p>';
+    let list;
+    if (!games.length) {
+      list = '<p style="color:#555"><em>Lines aren\'t posted yet. Check the app soon.</em></p>';
+    } else {
+      list = '<ul style="padding-left:18px;margin:0">' + games.map(function (g) {
+        return '<li style="margin:3px 0">' + escapeHtml_(g.awayTeam) + ' @ ' + escapeHtml_(g.homeTeam) +
+          ' <span style="color:#777">— ' + kickoffFor_(p, g.tsMs) + '</span></li>';
+      }).join('') + '</ul>';
     }
-    html +=
-      '<h3>This Week\'s Games</h3>' + gamesListHtml +
-      '<h3>Research</h3>' +
-      '<ul>' +
-      '<li><a href="https://www.covers.com/nfl">Covers.com</a> — odds, lines, and betting analysis</li>' +
-      '<li><a href="https://www.actionnetwork.com/nfl">Action Network</a> — betting insights and expert picks</li>' +
-      '</ul>' +
-      '<p style="font-size:13px;">Spreadsheet: <a href="' + url + '">' + url + '</a></p>' +
-      '</div>';
-
-
-    const subject = '🏈 Week ' + week + ' Picks Due — NFL Challenge';
-    deliverEmail(p.email, subject, html, p.name);
+    const html = emailShell_(
+      '<p style="font-size:17px;margin:0 0 8px"><b>' + escapeHtml_(p.name) + ', ' + escapeHtml_(label) + ' lines are up. Get your ' + status.max + ' wagers in!</b></p>' +
+      '<p style="font-size:15px">' + pickStatusHtml(status) + '</p>' +
+      appButtonHtml_(p, 'Make my picks', 'picks') +
+      '<p style="margin:18px 0 6px;font-weight:700">This week\'s games</p>' + list +
+      '<p style="margin:18px 0 6px;font-weight:700">Research</p>' +
+      '<ul style="padding-left:18px;margin:0">' +
+      '<li><a href="https://www.covers.com/nfl">Covers.com</a> — odds, lines and analysis</li>' +
+      '<li><a href="https://www.actionnetwork.com/nfl">Action Network</a> — betting insights and expert picks</li></ul>' +
+      '<p style="font-size:13px;color:#666">Picks lock at each game\'s kickoff. Your link is yours alone, so please don\'t forward this email.</p>');
+    deliverEmail(p.email, (testMode ? '[TEST] ' : '') + '🏈 ' + label + ' picks are open — Mockingjay', html, p.name);
+    sent++;
   });
 
-
-  getSS().toast('Picks reminder email sent' + (testMode ? ' (test, ' + players[0].name + ' only)' : ' to ' + targets.length + ' players') + '.');
+  getSS().toast('Picks reminder email: ' + sent + ' sent' + (testMode ? ' (test, ' + players[0].name + ' only)' : '') + '.');
 }
 
 
@@ -1785,48 +1788,38 @@ function pickStatusHtml(status) {
 
 
 // ----------------------------------------------------------------
-// EMAIL: THURSDAY NUDGE (only players who haven't used all their wagers)
+// EMAIL: THURSDAY / SATURDAY NUDGE (only players who haven't used all their wagers)
 // ----------------------------------------------------------------
 function sendTestNudgeEmail() { sendPicksNudgeEmail(true); }
 
 
 function sendPicksNudgeEmail(testMode) {
   ensureBaselineConfig();
-  const config = getConfig();
-  const week = config.CURRENT_WEEK;
-  const url = getSS().getUrl();
+  ensurePlayerTokens();
+  const week = getConfig().CURRENT_WEEK;
+  const label = weekLabel_(week);
   const players = getPlayers();
   const now = Date.now();
-
-
-  const upcoming = readWeekGames(week).filter(function (g) { return g.tsMs !== null && g.tsMs > now; });
-  // Next kickoff in each player's own time zone (last seen in the app), else Mountain time.
-  const nextKickFor = function (p) {
-    if (!upcoming.length) return null;
-    const tz = typeof playerTimeZone_ === 'function' ? playerTimeZone_(p.name) : SCHEDULE_TIME_ZONE;
-    return Utilities.formatDate(new Date(upcoming[0].tsMs), tz, "EEEE h:mm a z") + ' (' + upcoming[0].awayTeam + ' @ ' + upcoming[0].homeTeam + ')';
-  };
-
+  const upcoming = readWeekGames(week).filter(function (g) { return g.tsMs !== null && g.tsMs > now; })
+    .sort(function (a, b) { return a.tsMs - b.tsMs; });
 
   if (!testMode && !upcoming.length) return; // every game has kicked off — nothing left to bet on
   const targets = testMode ? [players[0]] : players;
   let sent = 0;
   targets.forEach(function (p) {
+    if (!p.email) return;
     const status = getPlayerPickStatus(p);
     if (!testMode && status.used >= status.max) return; // all wagers placed — no nudge needed
-    const link = personalLink(p);
-    const primaryUrl = link || url;
-    const nextKick = nextKickFor(p);
-    let html =
-      '<div style="font-family:Arial,sans-serif;max-width:520px;">' +
-      '<p style="font-size:17px;">⏰ <b>' + p.name + ', you still have wagers to place for Week ' + week + '.</b></p>' +
-      '<p style="font-size:15px;">' + pickStatusHtml(status) + '</p>' +
-      (nextKick ? '<p style="font-size:15px;">Next kickoff: <b>' + nextKick + '</b></p>' : '') +
-      '<p><a href="' + primaryUrl + '" style="display:inline-block;padding:16px 28px;background:#1155cc;color:#fff;' +
-      'text-decoration:none;font-weight:bold;font-size:17px;border-radius:8px;">' + (link ? 'Open my picks →' : 'Open the Spreadsheet →') + '</a></p>' +
-      '<p style="font-size:13px;">Spreadsheet: <a href="' + url + '">' + url + '</a></p>' +
-      '</div>';
-    deliverEmail(p.email, '⏰ Week ' + week + ' — picks still open', html, p.name);
+    const left = Math.max(0, status.max - status.used);
+    const next = upcoming[0];
+    const html = emailShell_(
+      '<p style="font-size:17px;margin:0 0 8px"><b>⏰ ' + escapeHtml_(p.name) + ', you have ' + left + (left === 1 ? ' wager' : ' wagers') +
+      ' left for ' + escapeHtml_(label) + '.</b></p>' +
+      '<p style="font-size:15px">' + pickStatusHtml(status) + '</p>' +
+      (next ? '<p style="font-size:15px">Next kickoff: <b>' + kickoffFor_(p, next.tsMs) + '</b> (' + escapeHtml_(next.awayTeam) + ' @ ' + escapeHtml_(next.homeTeam) + ')</p>' : '') +
+      appButtonHtml_(p, 'Make my picks', 'picks') +
+      '<p style="font-size:13px;color:#666">Picks lock at each game\'s kickoff.</p>');
+    deliverEmail(p.email, (testMode ? '[TEST] ' : '') + '⏰ ' + label + ' — picks still open', html, p.name);
     sent++;
   });
   getSS().toast('Nudge email: ' + sent + ' sent.');
@@ -2227,34 +2220,19 @@ function personalLink(p) {
 }
 
 
+/** Menu: the old picks-page links are retired; this shows each player's Mockingjay app link. */
 function showPlayerLinks() {
   ensureBaselineConfig();
-  ensurePlayerTokens();
-  const base = getWebAppUrl();
-  if (!base) {
-    safeAlert('No web app URL yet. In Apps Script: Deploy → New deployment → Web app (Execute as: Me, Access: Anyone). ' +
-      'Then paste the URL ending in /exec into Config → WEB_APP_URL and run this again.');
-    return;
-  }
-  const lines = getPlayers().map(function (p) { return p.name + ':\n' + personalLink(p); });
-  let msg = 'Personal links — each one is private to that player:\n\n' + lines.join('\n\n');
-  if (/\/dev(\?|$)/.test(base)) {
-    msg += '\n\nNOTE: this is a /dev test URL, which only works for the script owner. Use the /exec URL from a real deployment.';
-  }
-  safeAlert(msg);
+  showAppLinks();
 }
 
 
 function emailEveryoneTheirLink() {
   ensureBaselineConfig();
   ensurePlayerTokens();
-  if (!getWebAppUrl()) {
-    safeAlert('No web app URL yet — deploy the web app and paste its /exec URL into Config → WEB_APP_URL first.');
-    return;
-  }
   if (!isTestMode()) {
     const ui = SpreadsheetApp.getUi();
-    const ans = ui.alert('Email every player their personal link?', ui.ButtonSet.YES_NO);
+    const ans = ui.alert('Email every player their Mockingjay app link?', ui.ButtonSet.YES_NO);
     if (ans !== ui.Button.YES) return;
   }
   getPlayers().forEach(function (p) { emailPlayerLink_(p); });
@@ -2263,18 +2241,11 @@ function emailEveryoneTheirLink() {
 
 
 function emailPlayerLink_(p) {
-  const link = personalLink(p);
-  if (!link) return;
-  const html =
-    '<div style="font-family:Arial,sans-serif;max-width:520px;">' +
-    '<p style="font-size:17px;">🏈 <b>' + escapeHtml_(p.name) + ', here is your personal NFL Challenge picks link.</b></p>' +
-    '<p><a href="' + link + '" style="display:inline-block;padding:16px 28px;background:#1155cc;color:#fff;' +
-    'text-decoration:none;font-weight:bold;font-size:17px;border-radius:8px;">Open my picks →</a></p>' +
-    '<p style="font-size:14px;">Bookmark it, or add it to your phone\'s home screen. ' +
-    'It\'s yours alone — please don\'t forward it.</p>' +
-    '<p style="font-size:13px;color:#555;">Spreadsheet: <a href="' + getSS().getUrl() + '">' + getSS().getUrl() + '</a></p>' +
-    '</div>';
-  deliverEmail(p.email, '🏈 Your NFL Challenge picks link', html, p.name);
+  const link = personalAppLink(p);
+  if (!link || !p.email) return;
+  deliverEmail(p.email, '🏈 Your Mockingjay link', emailShell_(
+    '<p style="font-size:17px;margin:0 0 8px"><b>' + escapeHtml_(p.name) + ', here\'s your personal Mockingjay link.</b> It signs you in.</p>' +
+    buttonHtml_(link, 'Open Mockingjay') + installStepsHtml_()), p.name);
 }
 
 
@@ -2295,7 +2266,7 @@ function regeneratePlayerLink() {
     emailPlayerLink_(p);
     safeAlert('New link emailed to ' + (isTestMode() ? 'you (TEST copy)' : p.name) + '.');
   } else {
-    safeAlert('New link for ' + p.name + ':\n' + personalLink(p));
+    safeAlert('New link for ' + p.name + ':\n' + personalAppLink(p));
   }
 }
 

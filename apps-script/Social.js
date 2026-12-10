@@ -595,9 +595,10 @@ function notifyRequester_(inv, approved) {
   if (!p || isAdmin_(p)) return;
   pushRequesterDecision_(inv, approved);
   if (!p.email) return;
-  deliverEmail(p.email, approved ? '✅ ' + inv.name + ' has been invited' : 'About your invite for ' + inv.name, emailShell_(approved
+  deliverEmail(p.email, approved ? '✅ ' + inv.name + ' has been invited' : 'About your invite for ' + inv.name, emailShell_((approved
     ? '<p>Ryan approved your request. ' + escapeHtml_(inv.name) + ' just got an invite to join.</p>'
-    : '<p>Ryan passed on this one, so ' + escapeHtml_(inv.name) + ' won\'t be contacted.</p>'), p.name);
+    : '<p>Ryan passed on this one, so ' + escapeHtml_(inv.name) + ' won\'t be contacted.</p>') +
+    buttonHtml_(personalAppLink(p), 'Open Mockingjay')), p.name);
 }
 
 
